@@ -1,24 +1,39 @@
 import React, { useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Check, Wallet, CalendarDays, Target, RotateCcw, CircleHelp, X } from 'lucide-react';
+import { Check, Wallet, CalendarDays, Target, RotateCcw, CircleHelp, X, ChevronLeft, ChevronRight } from 'lucide-react';
 import './style.css';
 
 const STORAGE_KEY = '365-days-savings-v1';
 const ALL_AMOUNTS = Array.from({ length: 365 }, (_, i) => i + 1);
 const currency = n => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(n);
 
+const localDate = (date = new Date()) => {
+  const y = date.getFullYear(), m = String(date.getMonth() + 1).padStart(2, '0'), d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+const dateLabel = value => new Date(`${value}T12:00:00`).toLocaleDateString('en-IN', {day:'numeric',month:'short',year:'numeric'});
+
 function readSaved() {
-  try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || []; }
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+    // The previous MVP stored ISO timestamps. Keep those entries intact and
+    // normalize only malformed/missing dates to a usable calendar date.
+    return Array.isArray(saved) ? saved.filter(e => e && Number.isInteger(e.amount) && e.amount >= 1 && e.amount <= 365).map(e => ({...e, date: e.date || new Date().toISOString()})) : [];
+  }
   catch { return []; }
 }
 
 function App() {
   const [entries, setEntries] = useState(readSaved);
   const [selected, setSelected] = useState(null);
+  const [depositDate, setDepositDate] = useState(() => localDate());
+  const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [showReset, setShowReset] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
 
   const savedSet = useMemo(() => new Set(entries.map(e => e.amount)), [entries]);
+  const occupiedDates = useMemo(() => new Set(entries.map(e => localDate(new Date(e.date)))), [entries]);
+  const today = localDate();
   const totalSaved = entries.reduce((sum, e) => sum + e.amount, 0);
   const completed = entries.length;
   const remainingTotal = 66795 - totalSaved;
@@ -30,8 +45,8 @@ function App() {
   }
 
   function confirmDeposit() {
-    if (!selected || savedSet.has(selected)) return;
-    persist([...entries, { amount: selected, date: new Date().toISOString() }]);
+    if (!selected || savedSet.has(selected) || occupiedDates.has(depositDate) || depositDate > today) return;
+    persist([...entries, { amount: selected, date: `${depositDate}T12:00:00` }]);
     setSelected(null);
   }
 
@@ -46,6 +61,8 @@ function App() {
   }
 
   const history = [...entries].sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 6);
+  const firstDay = new Date(month.getFullYear(), month.getMonth(), 1).getDay();
+  const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
 
   return (
     <main className="shell">
@@ -100,7 +117,10 @@ function App() {
           {selected ? <>
             <div className="chosen-amount">{currency(selected)}</div>
             <p>Transfer this amount to your savings account, then confirm below.</p>
-            <button className="primary-button" onClick={confirmDeposit}><Check size={17}/> Mark as deposited</button>
+            <label className="date-label" htmlFor="deposit-date">Deposit date</label>
+            <input id="deposit-date" className="date-input" type="date" value={depositDate} max={today} onChange={e => setDepositDate(e.target.value)} />
+            {occupiedDates.has(depositDate) && <small className="date-error">A deposit is already recorded for this date.</small>}
+            <button className="primary-button" disabled={occupiedDates.has(depositDate)} onClick={confirmDeposit}><Check size={17}/> Mark as deposited</button>
             <button className="text-button" onClick={() => setSelected(null)}>Cancel selection</button>
           </> : <>
             <div className="empty-selection"><Wallet size={23}/></div>
@@ -110,10 +130,21 @@ function App() {
           <div className="note"><span>i</span> This app tracks your savings manually. It does not move money or connect to your bank.</div>
         </section>
 
+        <section className="calendar-card">
+          <div className="history-heading"><h3>Deposit calendar</h3><span>{month.toLocaleDateString('en-IN', {month:'long',year:'numeric'})}</span></div>
+          <div className="calendar-nav"><button aria-label="Previous month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}><ChevronLeft size={17}/></button><strong>{month.toLocaleDateString('en-IN', {month:'long',year:'numeric'})}</strong><button aria-label="Next month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}><ChevronRight size={17}/></button></div>
+          <div className="calendar-grid calendar-weekdays">{'SMTWTFS'.split('').map((d, i) => <span key={i}>{d}</span>)}</div>
+          <div className="calendar-grid">{Array.from({length:firstDay}, (_, i) => <span key={`blank-${i}`} />)}{Array.from({length:daysInMonth}, (_, i) => {
+            const day = i + 1, date = `${month.getFullYear()}-${String(month.getMonth()+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+            return <button key={date} className={`calendar-day ${occupiedDates.has(date) ? 'calendar-done' : ''} ${date === today ? 'calendar-today' : ''} ${date === depositDate ? 'calendar-selected' : ''}`} aria-label={`${dateLabel(date)}${occupiedDates.has(date) ? ', deposit completed' : ''}`} onClick={() => setDepositDate(date)} disabled={date > today}>{day}</button>;
+          })}</div>
+          <div className="calendar-legend"><span className="legend-dot done"/> Completed <span className="today-key"/> Today</div>
+        </section>
+
         <section className="history-card">
           <div className="history-heading"><h3>Recent deposits</h3><span>{completed} total</span></div>
           {history.length ? <div className="history-list">{history.map(item => <div className="history-row" key={item.amount}>
-            <span className="history-check"><Check size={14}/></span><div className="history-info"><strong>{currency(item.amount)}</strong><small>{new Date(item.date).toLocaleDateString('en-IN', {day:'numeric',month:'short',year:'numeric'})}</small></div>
+            <span className="history-check"><Check size={14}/></span><div className="history-info"><strong>{currency(item.amount)}</strong><small>{dateLabel(localDate(new Date(item.date)))}</small></div>
             <button className="undo-button" title="Undo this entry" onClick={() => undoEntry(item.amount)}><RotateCcw size={14}/></button>
           </div>)}</div> : <p className="no-history">Your completed deposits will appear here.</p>}
           <button className="reset-button" onClick={() => setShowReset(true)}><RotateCcw size={14}/> Reset challenge</button>
